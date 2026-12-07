@@ -39,10 +39,11 @@ permission = "always"
 [tools.bash]
 permission = "ask"
 allowlist = [
-  "python outils/valider_etat.py",
-  "python outils/extraire_texte.py",
-  "python outils/ranger_entrant.py",
-  "ls", "grep", "rg",
+  "./py.bat outils/valider_etat.py",
+  "./py.bat outils/extraire_texte.py",
+  "./py.bat outils/ranger_entrant.py",
+  "./py.bat outils/produire_livrable.py",
+  "ls", "grep", "rg", "cat", "head", "wc", "pwd", "find",
 ]
 """
 
