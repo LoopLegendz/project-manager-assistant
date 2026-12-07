@@ -7,7 +7,7 @@ La pré-analyse est terminée (`_amorcage/pre_analyse.json`, `pret_pour_creation
 ## Entrées à lire
 - `_amorcage/pre_analyse.json`
 - `_amorcage/description_initiale.md` et `_amorcage/reponses.md`
-- Les documents de `0_Entrants/` (extraction avec `python outils/extraire_texte.py` si nécessaire)
+- Les documents de `0_Entrants/` (extraction avec `./py.bat outils/extraire_texte.py` si nécessaire)
 - `outils/formats_etat.md` (format obligatoire de chaque fichier d'état)
 
 ## Étapes
@@ -22,10 +22,10 @@ La pré-analyse est terminée (`_amorcage/pre_analyse.json`, `pret_pour_creation
 4. **`etat/planning.json`** : les jalons (`J-xx`) datés ou datables trouvés dans les documents ; l'échéance principale est toujours un jalon.
 5. **`etat/reunions.json`** : une réunion de lancement `REU-01`, au statut `a_planifier`, avec ses participants proposés et un ordre du jour qui couvre les questions `Q-xxx` les plus urgentes.
 6. **`etat/sujets.json`** : les sujets à instruire avant décision (`S-xx`), regroupés par chantier, avec les questions du registre qui s'y rattachent.
-7. Exécute `python outils/valider_etat.py`. Corrige jusqu'à obtenir le code retour 0.
+7. Exécute `./py.bat outils/valider_etat.py`. Corrige jusqu'à obtenir le code retour 0.
 8. **`2_Projet/00_Note_de_cadrage.md`** : note rédigée pour l'équipe projet, de 2 pages au plus. Sections : Objet, Périmètre, Parties prenantes, Échéances, Hypothèses à confirmer, Questions ouvertes. Cite les identifiants (Q-001, H-01…) plutôt que de répéter leur contenu.
 9. **`AGENTS.md`** : remplace la section « Contexte du projet » par 10 à 20 lignes : nom, code, objet, sponsor, chef de projet, échéance principale, parties prenantes clés, fournisseurs en jeu. Ne touche pas aux autres sections.
-10. Range chaque document traité : `python outils/ranger_entrant.py "0_Entrants/<fichier>"`. Le script le déplace dans `2_Projet/Sources/`.
+10. Range chaque document traité : `./py.bat outils/ranger_entrant.py "0_Entrants/<fichier>"`. Le script le déplace dans `2_Projet/Sources/`.
 
 ## Règles
 - Aucune information sans origine. En cas de doute, crée une question plutôt qu'un fait.
