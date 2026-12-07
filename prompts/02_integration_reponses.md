@@ -20,7 +20,7 @@ Tour : {{numero_tour}} (2 tours au maximum)
    - s'il reste des lacunes bloquantes et que le tour est 1 : rédige au plus 3 nouvelles questions, en suivant les règles de la pré-analyse, et laisse `pret_pour_creation` à `false` ;
    - s'il reste des lacunes bloquantes et que le tour est 2 : retiens les hypothèses proposées et passe `pret_pour_creation` à `true`. La création les inscrira comme hypothèses `H-xx` à confirmer ;
    - sinon : vide `questions` et passe `pret_pour_creation` à `true`.
-6. Incrémente `tour`, réécris `_amorcage/pre_analyse.json` et exécute `python outils/valider_etat.py --pre-analyse`.
+6. Incrémente `tour`, réécris `_amorcage/pre_analyse.json` et exécute `./py.bat outils/valider_etat.py --pre-analyse`.
 
 ## Réponse finale
 Une seule ligne : `Prêt pour la création.` ou `<n> nouvelles questions.`
