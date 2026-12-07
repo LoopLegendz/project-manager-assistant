@@ -7,25 +7,50 @@ Routes sync (bloquantes) pour les runs Vibe : FastAPI les exécute dans un threa
 """
 
 import json
+import os
 import re
 import shutil
 import sys
-from datetime import date
+import threading
+import time
+from datetime import date, datetime
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from vibe_runner import run_vibe, verrou_info, RunOccupeError  # noqa: E402
+from vibe_runner import (  # noqa: E402
+    LOCK_PEREMPTION_S,
+    THINKING_NIVEAUX,
+    compacter_session,
+    dernier_export,
+    lire_runs,
+    run_vibe,
+    verrou_info,
+    RunOccupeError,
+)
 
 APP = Path(__file__).resolve().parents[1]
 TEMPLATE = APP / "template_projet"
 PROJETS = APP / "projets"
 PROMPTS = APP / "prompts"
 STATIC = Path(__file__).resolve().parent / "static"
+
+# Perf chat (15_Plan_perf_chat.md) : profils de requête, seuils de contexte, raisonnement.
+CONTEXTE_MAX_TOKENS = int(os.environ.get("CDP_CONTEXTE_MAX_TOKENS", "1000000"))  # fenêtre mistral-large-4-0
+SEUIL_ALERTE_CONTEXTE = 0.70
+SEUIL_COMPACTION_CONTEXTE = 0.90
+PROFILS_CHAT = {
+    "simple": {"max_turns": 10, "max_price": 0.5, "timeout_s": 300},
+    "long": {"max_turns": 40, "max_price": 2.0, "timeout_s": 900},
+}
+ROUTINE_LONGUE_RE = re.compile(
+    r"traite les entrants|powerpoint|pptx|livrable|note de décision|rédige|prépare|support|docx|xlsx|scénario|complet",
+    re.IGNORECASE,
+)
 
 app = FastAPI(title="Assistant chef de projet")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -90,6 +115,8 @@ def save_session_id(projet: Path, sid: str) -> None:
 def append_chat(projet: Path, entree: dict) -> None:
     f = projet / "_runs" / "chat.jsonl"
     f.parent.mkdir(parents=True, exist_ok=True)
+    # Audit latence : horodatage de chaque entrée (réception du message, arrivée de la réponse).
+    entree = {"ts": datetime.now().isoformat(timespec="milliseconds"), **entree}
     with open(f, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(entree, ensure_ascii=False) + "\n")
 
@@ -108,15 +135,49 @@ def remplacer_variables(texte: str, variables: dict[str, str]) -> str:
 
 
 def lancer_prompt(projet: Path, nom_prompt: str, variables: dict, max_turns: int,
-                  max_price: float = 1.0, session_id: str | None = None) -> dict:
-    """Lance un prompt fichier du dossier prompts/ via vibe_runner. Lève HTTPException si occupé."""
+                  max_price: float = 1.0, session_id: str | None = None,
+                  timeout_process: float = 900.0) -> dict:
+    """Lance un prompt fichier du dossier prompts/ via vibe_runner. Lève HTTPException si occupé.
+
+    Raisonnement par défaut : medium (THINKING_DEFAUT, surchargeable par env CDP_THINKING).
+    """
     texte = (PROMPTS / nom_prompt).read_text(encoding="utf-8")
     texte = remplacer_variables(texte, variables)
     try:
         return run_vibe(projet, texte, session_id=session_id, max_turns=max_turns,
-                        max_price=max_price, thinking="high")
+                        max_price=max_price, timeout_process=timeout_process, profil="long")
     except RunOccupeError as e:
         raise HTTPException(409, str(e))
+
+
+def profil_message(message: str) -> str:
+    """Profil de requête : 'long' pour les routines lourdes, 'simple' sinon."""
+    return "long" if ROUTINE_LONGUE_RE.search(message or "") else "simple"
+
+
+def contexte_actuel(projet: Path) -> dict:
+    """Taille du contexte courant vs fenêtre du modèle + seuils.
+
+    `usage.input_tokens` d'un export.json est un CUMUL sur toutes les requêtes du run
+    (constaté : 2,5M cumulé pour 20 steps sur un run réussi, fenêtre modèle = 1M). Le contexte
+    d'une requête ≈ cumul / steps du dernier run : c'est ce proxy qui est comparé à la fenêtre.
+    """
+    _, export = dernier_export(projet)
+    usage = (export or {}).get("usage") or {}
+    brut = int(usage.get("input_tokens") or 0)
+    steps = int(export.get("steps") or 0)
+    input_tokens = brut // steps if steps > 1 else brut
+    return {
+        "input_tokens": input_tokens,
+        "input_brut_tokens": brut,
+        "steps_dernier_run": steps or None,
+        "input_k": round(input_tokens / 1000),
+        "fenetre_k": round(CONTEXTE_MAX_TOKENS / 1000),
+        "seuil_alerte_k": round(CONTEXTE_MAX_TOKENS * SEUIL_ALERTE_CONTEXTE / 1000),
+        "seuil_compaction_k": round(CONTEXTE_MAX_TOKENS * SEUIL_COMPACTION_CONTEXTE / 1000),
+        "alerte": input_tokens >= CONTEXTE_MAX_TOKENS * SEUIL_ALERTE_CONTEXTE,
+        "compaction_necessaire": input_tokens >= CONTEXTE_MAX_TOKENS * SEUIL_COMPACTION_CONTEXTE,
+    }
 
 
 def extraire_reponse(run: dict) -> str:
@@ -155,6 +216,9 @@ class ReponsesIn(BaseModel):
 
 class ChatIn(BaseModel):
     message: str
+    thinking: str | None = None      # whitelist THINKING_NIVEAUX ; appliqué seulement si session neuve
+    nouvelle_session: bool = False   # pas de --resume
+    compacter: bool = False          # compaction LLM du contexte avant le run
 
 
 # ---------- pages ----------
@@ -305,21 +369,37 @@ def envoyer_reponses(id_projet: str, body: ReponsesIn):
                     "cost_usd": run["export"].get("cost_usd")}}
 
 
-@app.post("/api/projets/{id_projet}/chat")
-def chat(id_projet: str, body: ChatIn):
-    projet = projet_path(id_projet)
-    parcours = etat_parcours(projet)
-    if parcours.get("etape") != "actif":
-        raise HTTPException(409, f"le projet n'est pas encore actif (étape : {parcours.get('etape')})")
-    if not body.message.strip():
-        raise HTTPException(400, "message vide")
-
-    sid = get_session_id(projet)
+def _traiter_chat(projet: Path, body: ChatIn, profil: str, t_reception: float | None = None) -> None:
+    """Thread de fond : compaction éventuelle du contexte, run Vibe, puis append_chat + save_session_id."""
+    p = PROFILS_CHAT[profil]
+    sid = None if body.nouvelle_session else get_session_id(projet)
+    forcer_nouvelle = body.nouvelle_session
+    contexte_repris = None
+    compacter = body.compacter or (bool(sid) and contexte_actuel(projet)["compaction_necessaire"])
+    if compacter and sid:
+        try:
+            comp = compacter_session(projet, sid)
+            append_chat(projet, {"role": "system",
+                                "texte": f"Contexte compacté le {date.today().isoformat()} — résumé sauvegardé dans `{comp['fichier']}` ({comp['duree_s']}s)."})
+            if comp["code"] == 0:
+                contexte_repris = comp["resume"]
+                forcer_nouvelle = True
+                sid = None
+        except Exception as e:  # la compaction ne doit jamais bloquer le chat
+            append_chat(projet, {"role": "system",
+                                "texte": f"Compaction du contexte échouée ({e}) — la session courante est conservée."})
     try:
-        run = run_vibe(projet, body.message, session_id=sid, max_turns=40, max_price=1.0,
-                       thinking="high", timeout_verrou=10.0)
+        run = run_vibe(projet, body.message, session_id=sid, max_turns=p["max_turns"],
+                       max_price=p["max_price"], thinking=body.thinking, timeout_verrou=10.0,
+                       timeout_process=p["timeout_s"], profil=profil,
+                       forcer_nouvelle_session=forcer_nouvelle, contexte_repris=contexte_repris,
+                       t_reception=t_reception)
     except RunOccupeError as e:
-        raise HTTPException(409, str(e))
+        append_chat(projet, {"role": "assistant", "texte": f"[Run non lancé : {e}]", "code": 409})
+        return
+    except Exception as e:
+        append_chat(projet, {"role": "assistant", "texte": f"[Erreur interne du run : {e}]", "code": -1})
+        return
 
     reponse = extraire_reponse(run)
     if run["code"] != 0:
@@ -328,19 +408,59 @@ def chat(id_projet: str, body: ChatIn):
     new_sid = run["export"].get("session_id")
     if new_sid:
         save_session_id(projet, new_sid)
-    append_chat(projet, {"role": "user", "texte": body.message})
     append_chat(projet, {"role": "assistant", "texte": reponse,
                          "cost_usd": run["export"].get("cost_usd"),
                          "duree_s": run["duree_s"], "run_dir": run["run_dir"],
-                         "code": run["code"]})
-    return {"reponse": reponse, "cost_usd": run["export"].get("cost_usd"),
-            "duree_s": run["duree_s"], "code": run["code"], "run_dir": run["run_dir"]}
+                         "code": run["code"], "profil": profil,
+                         "tentatives": run.get("tentatives")})
+
+
+@app.post("/api/projets/{id_projet}/chat")
+def chat(id_projet: str, body: ChatIn):
+    """Lance le run en arrière-plan (thread) et répond 202 immédiatement.
+
+    Le front poll ensuite GET /chat toutes les 3 s jusqu'à l'arrivée du nouveau message.
+    409 si un run est déjà en cours (verrou) — le front attend et renvoie le message.
+    """
+    t_reception = time.time()
+    projet = projet_path(id_projet)
+    parcours = etat_parcours(projet)
+    if parcours.get("etape") != "actif":
+        raise HTTPException(409, f"le projet n'est pas encore actif (étape : {parcours.get('etape')})")
+    if not body.message.strip():
+        raise HTTPException(400, "message vide")
+    if body.thinking is not None and body.thinking not in THINKING_NIVEAUX:
+        raise HTTPException(400, f"thinking invalide : {body.thinking!r} (attendu : {'|'.join(THINKING_NIVEAUX)})")
+    verrou = verrou_info(projet)
+    if verrou and verrou["age_s"] < LOCK_PEREMPTION_S:
+        raise HTTPException(409, f"Un run est déjà en cours sur ce projet (depuis {verrou['age_s']}s, pid {verrou['pid']}).")
+
+    profil = profil_message(body.message)
+    p = PROFILS_CHAT[profil]
+    contexte = contexte_actuel(projet)
+    append_chat(projet, {"role": "user", "texte": body.message})
+    threading.Thread(target=_traiter_chat, args=(projet, body, profil, t_reception), daemon=True).start()
+    return JSONResponse(status_code=202, content={
+        "en_cours": True,
+        "profil": profil,
+        "timeout_s": p["timeout_s"],
+        "alerte_contexte": contexte["alerte"],
+        "compaction_prevue": bool(body.compacter or (not body.nouvelle_session and contexte["compaction_necessaire"])),
+    })
 
 
 @app.get("/api/projets/{id_projet}/chat")
 def historique_chat(id_projet: str):
     projet = projet_path(id_projet)
-    return {"messages": lire_chat(projet), "run_en_cours": verrou_info(projet)}
+    return {"messages": lire_chat(projet), "run_en_cours": verrou_info(projet),
+            "contexte": contexte_actuel(projet)}
+
+
+@app.get("/api/projets/{id_projet}/runs")
+def runs_projet(id_projet: str):
+    """Historique des runs Vibe du projet (audit perf), lu dans _runs/*/run.log + export.json."""
+    projet = projet_path(id_projet)
+    return {"runs": lire_runs(projet)}
 
 
 @app.get("/api/projets/{id_projet}/etat")
@@ -367,6 +487,16 @@ def lire_document(id_projet: str, path: str):
         return {"chemin": path, "contenu": cible.read_text(encoding="utf-8")}
     except UnicodeDecodeError:
         raise HTTPException(415, "fichier binaire, non lisible en texte")
+
+
+@app.get("/api/projets/{id_projet}/fichier")
+def telecharger_fichier(id_projet: str, path: str):
+    """Téléchargement brut d'un fichier du projet (docx/xlsx/pptx/pdf...), même protection anti-traversal que /document."""
+    projet = projet_path(id_projet)
+    cible = (projet / path).resolve()
+    if not str(cible).startswith(str(projet)) or not cible.is_file():
+        raise HTTPException(404, "fichier introuvable dans le projet")
+    return FileResponse(cible, filename=cible.name)
 
 
 @app.get("/api/projets/{id_projet}/documents")

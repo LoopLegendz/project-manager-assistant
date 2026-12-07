@@ -17,7 +17,7 @@ APP = Path(__file__).resolve().parent
 PROMPTS_MD = APP.parent / "3_Prompts_Mistral_Large.md"
 SKILLS_DIR = APP / "vibe_home" / "skills"
 
-SECTIONS = ["## 6. P4", "## 7. P5"]
+SECTIONS = ["## 6. P4", "## 7. P5", "## 8. P6"]
 
 
 def extraire_section(md: str, titre_debut: str) -> str:

@@ -1,9 +1,10 @@
 // chat.js — vue Chat de la SPA + parcours de création (questions) si le projet n'est pas actif.
 // Enregistre VUES['chat'].
+//
+// Le POST /chat répond 202 et lance le run en arrière-plan : on poll GET /chat toutes les 3 s
+// jusqu'à l'arrivée du nouveau message (pas de timeout front à 5 min). Hard max = timeout_s + 60.
 
 (function () {
-  let ctrlEnCours = null;
-
   function ajouterMsg(chat, m) {
     const div = document.createElement('div');
     div.className = 'msg ' + m.role;
@@ -18,92 +19,167 @@
     chat.scrollTop = chat.scrollHeight;
   }
 
+  // Popup d'alerte contexte (une fois par session de navigation) — plan perf W6.
+  function peutEtrePopupContexte(d, envoyer) {
+    const c = d && d.contexte;
+    if (!c || !c.alerte) return;
+    const cle = 'cdp_alerte_contexte_vu';
+    if (sessionStorage.getItem(cle)) return;
+    sessionStorage.setItem(cle, '1');
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.innerHTML = `
+      <div class="card modal">
+        <h3>Cette discussion approche de sa limite</h3>
+        <p>Environ <b>${c.input_k} k tokens</b> de contexte utilisés sur <b>${c.fenetre_k} k</b> : les réponses risquent de ralentir.</p>
+        <ul>
+          <li><b>Résumer et continuer</b> (recommandé) — je résume cette discussion en un texte compact et je repars d'un contexte allégé. Rien n'est perdu : l'état du projet reste sauvegardé dans <code>etat/</code>.</li>
+          <li><b>Nouvelle discussion</b> — on repart de zéro ; cette discussion reste consultable dans l'historique.</li>
+        </ul>
+        <input type="text" id="popup-msg" placeholder="Votre prochain message (optionnel)" style="width:100%;margin-top:6px;font:inherit;font-size:14px;padding:8px 12px;border-radius:9px;border:1px solid var(--axis);background:var(--raised);color:var(--ink)">
+        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button class="btn pri" id="popup-resumer">Résumer et continuer</button>
+          <button class="btn" id="popup-nouvelle">Nouvelle discussion</button>
+          <button class="btn" id="popup-fermer" style="margin-left:auto">Plus tard</button>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+    const fermer = () => overlay.remove();
+    const msg = () => (overlay.querySelector('#popup-msg').value.trim() || 'Continue sur cette base.');
+    overlay.querySelector('#popup-fermer').addEventListener('click', fermer);
+    overlay.querySelector('#popup-resumer').addEventListener('click', () => { fermer(); envoyer(msg(), { compacter: true }); });
+    overlay.querySelector('#popup-nouvelle').addEventListener('click', () => { fermer(); envoyer(msg(), { nouvelle_session: true }); });
+  }
+
   async function rendreChat(view) {
     const data = await API.chatGet();
     view.innerHTML = `
       <div class="card">
         <div class="hd"><h3>Conversation avec l'assistant</h3>
           <button class="btn" id="btn-rafraichir-chat" style="margin-left:auto">Rafraîchir</button></div>
+        <div class="msg meta" id="metriques-run" style="text-align:left;padding:0 0 6px 0"></div>
         <div class="chat" id="chat"></div>
         <form class="chat-form" id="form-chat">
           <input type="text" id="input-chat" placeholder="Écrivez à l'assistant..." autocomplete="off">
           <button type="submit" class="btn pri" id="btn-chat">Envoyer</button>
-          <button type="button" class="btn danger" id="btn-annuler" style="display:none">Annuler</button>
         </form>
         <div id="statut-chat"></div>
       </div>`;
     const chat = view.querySelector('#chat');
-    for (const m of data.messages) ajouterMsg(chat, m);
+    const statut = view.querySelector('#statut-chat');
+    const input = view.querySelector('#input-chat');
+    const btn = view.querySelector('#btn-chat');
+    const metriques = view.querySelector('#metriques-run');
 
-    // si un run est déjà en cours côté serveur (verrou), l'indiquer et surveiller jusqu'à sa fin
-    let pollRun = null;
-    async function surveillerRun() {
-      const d = await API.chatGet();
-      if (!view.isConnected) { clearInterval(pollRun); pollRun = null; return; }
-      const statut = view.querySelector('#statut-chat');
-      const input = view.querySelector('#input-chat');
-      const btn = view.querySelector('#btn-chat');
-      if (d.run_en_cours) {
-        statut.innerHTML = `<div class="spinner">Un run est en cours côté serveur depuis ${d.run_en_cours.age_s}s (pid ${d.run_en_cours.pid || '?'}). Rafraîchissement auto toutes les 15 s — ou cliquez sur Rafraîchir.</div>`;
-        input.disabled = true; btn.disabled = true;
-      } else {
-        clearInterval(pollRun); pollRun = null;
-        statut.innerHTML = '';
-        input.disabled = false; btn.disabled = false;
+    let nbRendus = 0;
+    for (const m of data.messages) ajouterMsg(chat, m);
+    nbRendus = data.messages.length;
+
+    // métriques du dernier run (audit perf W1)
+    try {
+      const r = await API.runs();
+      const last = r.runs && r.runs[0];
+      if (last) {
+        metriques.textContent = `Dernier run : ${last.duree_s ?? '?'}s · ${last.steps ?? '?'} étapes · ${last.input_k ?? '?'}k tokens en entrée · ${last.cost_usd != null ? last.cost_usd.toFixed(4) + ' $' : '—'} · code ${last.code}`;
+      }
+    } catch (e) { /* silencieux */ }
+
+    let pollTimer = null;
+    let hardTimer = null;
+    const fileAttente = []; // messages à renvoyer après la fin d'un run en cours (409)
+
+    function arreterPoll() {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
+    }
+
+    function rerendreDepuisServeur(d) {
+      if (d.messages.length !== nbRendus) {
         chat.innerHTML = '';
         for (const m of d.messages) ajouterMsg(chat, m);
-        if (window.rafraichirEtat) window.rafraichirEtat();
+        nbRendus = d.messages.length;
       }
     }
-    if (data.run_en_cours) {
-      surveillerRun();
-      pollRun = setInterval(surveillerRun, 15000);
+
+    async function pollOnce() {
+      if (!view.isConnected) { arreterPoll(); return; }
+      let d;
+      try { d = await API.chatGet(); } catch (e) { return; }
+      rerendreDepuisServeur(d);
+      peutEtrePopupContexte(d, envoyer);
+      if (d.run_en_cours) {
+        statut.innerHTML = `<div class="spinner">Un run est en cours côté serveur depuis ${d.run_en_cours.age_s}s (pid ${d.run_en_cours.pid || '?'}). Réponse à l'arrivée — contrôle toutes les 3 s.</div>`;
+        input.disabled = true; btn.disabled = true;
+      } else {
+        arreterPoll();
+        statut.innerHTML = '';
+        input.disabled = false; btn.disabled = false;
+        if (window.rafraichirEtat) window.rafraichirEtat();
+        if (fileAttente.length) {
+          const f = fileAttente.shift();
+          envoyer(f.message, f.options);
+        }
+      }
     }
+
+    function demarrerPoll(timeoutS) {
+      arreterPoll();
+      pollTimer = setInterval(pollOnce, 3000);
+      pollOnce();
+      hardTimer = setTimeout(() => {
+        arreterPoll();
+        statut.innerHTML = `<div class="erreur">Le run dépasse ${Math.round(timeoutS) + 60}s côté serveur — il continue peut-être encore. Cliquez sur Rafraîchir dans quelques instants.</div>`;
+        input.disabled = false; btn.disabled = false;
+      }, (timeoutS + 60) * 1000);
+    }
+
+    async function envoyer(message, options) {
+      if (!message || !message.trim()) return;
+      input.value = '';
+      btn.disabled = true;
+      ajouterMsg(chat, { role: 'user', texte: message });
+      nbRendus++;
+      statut.innerHTML = '<div class="spinner">Envoi…</div>';
+      try {
+        const data = await API.chatPost(Object.assign({ message }, options || {}));
+        if (data.en_cours) {
+          demarrerPoll(data.timeout_s || 900); // pollOnce affiche le statut détaillé
+        } else {
+          // compat : réponse synchrone
+          ajouterMsg(chat, { role: 'assistant', texte: data.reponse, cost_usd: data.cost_usd, duree_s: data.duree_s });
+          nbRendus++;
+          statut.innerHTML = '';
+          btn.disabled = false;
+          if (window.rafraichirEtat) window.rafraichirEtat();
+        }
+      } catch (err) {
+        if (err.status === 409) {
+          statut.innerHTML = `<div class="spinner">${ech(err.message)} — j'attends la fin du run pour renvoyer votre message.</div>`;
+          fileAttente.push({ message, options: options || {} });
+          demarrerPoll(900);
+        } else {
+          statut.innerHTML = `<div class="erreur">${ech(err.message)}</div>`;
+          btn.disabled = false;
+        }
+      }
+    }
+
+    view.querySelector('#form-chat').addEventListener('submit', (e) => {
+      e.preventDefault();
+      envoyer(input.value.trim(), {});
+    });
 
     view.querySelector('#btn-rafraichir-chat').addEventListener('click', async () => {
       const d = await API.chatGet();
-      chat.innerHTML = '';
-      for (const m of d.messages) ajouterMsg(chat, m);
+      rerendreDepuisServeur(d);
+      peutEtrePopupContexte(d, envoyer);
+      if (d.run_en_cours) demarrerPoll(900);
       if (window.rafraichirEtat) window.rafraichirEtat();
     });
 
-    view.querySelector('#form-chat').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const input = view.querySelector('#input-chat');
-      const btn = view.querySelector('#btn-chat');
-      const btnAnnuler = view.querySelector('#btn-annuler');
-      const statut = view.querySelector('#statut-chat');
-      const message = input.value.trim();
-      if (!message) return;
-      input.value = '';
-      btn.disabled = true;
-      btnAnnuler.style.display = 'inline-block';
-      statut.innerHTML = '<div class="spinner">L\'assistant réfléchit... (5 min max)</div>';
-      ajouterMsg(chat, { role: 'user', texte: message });
-      try {
-        ctrlEnCours = new AbortController();
-        const timer = setTimeout(() => ctrlEnCours.abort(), 300000); // 5 min max
-        const data = await API.chatPost(message, ctrlEnCours.signal);
-        clearTimeout(timer);
-        ajouterMsg(chat, { role: 'assistant', texte: data.reponse, cost_usd: data.cost_usd, duree_s: data.duree_s });
-        statut.innerHTML = '';
-        // l'assistant a pu mettre à jour etat/ : on resynchronise le reste de la SPA
-        if (window.rafraichirEtat) window.rafraichirEtat();
-      } catch (err) {
-        if (err.name === 'AbortError') {
-          statut.innerHTML = '<div class="spinner">Requête annulée côté navigateur — le run continue côté serveur. Rafraîchissement auto toutes les 15 s.</div>';
-          if (!pollRun) { surveillerRun(); pollRun = setInterval(surveillerRun, 15000); }
-        } else {
-          statut.innerHTML = `<div class="erreur">${ech(err.message)}</div>`;
-        }
-      }
-      btn.disabled = false;
-      btnAnnuler.style.display = 'none';
-    });
-
-    view.querySelector('#btn-annuler').addEventListener('click', () => {
-      if (ctrlEnCours) ctrlEnCours.abort();
-    });
+    // si un run est déjà en cours côté serveur (verrou), le surveiller jusqu'à sa fin
+    if (data.run_en_cours) demarrerPoll(900);
+    else peutEtrePopupContexte(data, envoyer);
   }
 
   // parcours de création si le projet n'est pas encore actif

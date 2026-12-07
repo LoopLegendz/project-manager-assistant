@@ -147,6 +147,11 @@ body.dr #shade { display: block; } body.dr #drawer { transform: none; }
 .msg.user { align-self: flex-end; background: #2f8fd8; color: #fff; }
 .msg.assistant { align-self: flex-start; background: var(--raised); }
 .msg.meta { font-size: 11px; color: var(--muted); background: none; padding: 0; }
+.msg.system { align-self: center; background: none; color: var(--muted); font-size: 12px; font-style: italic; max-width: 90%; }
+.modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 20px; }
+.modal { max-width: 560px; width: 100%; }
+.modal h3 { margin-top: 0; }
+.modal ul { padding-left: 20px; font-size: 14px; line-height: 1.5; }
 .chat-form { display: flex; gap: 8px; margin-top: 12px; }
 .chat-form input { flex: 1; font: inherit; font-size: 14px; padding: 9px 12px; border-radius: 9px; border: 1px solid var(--axis); background: var(--raised); color: var(--ink); }
 .chat-form input:focus { outline: 2px solid var(--info); outline-offset: 1px; }

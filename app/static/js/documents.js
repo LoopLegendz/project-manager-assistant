@@ -53,7 +53,14 @@
       total += fichiers.length;
       html += `<div class="grp" style="font-size:10.5px;text-transform:uppercase;letter-spacing:.1em;color:var(--muted);padding:10px 8px 4px">${ech(dossier)} (${fichiers.length})</div>`;
       for (const f of fichiers) {
-        html += `<a href="#" data-path="${ech(f.chemin)}" style="display:block;padding:6px 8px;border-radius:7px;text-decoration:none;color:var(--ink2);font-size:12.5px">${ech(f.chemin)}<small style="display:block;color:var(--muted);font-size:11px">${f.taille} o</small></a>`;
+        const ext = f.chemin.split('.').pop().toLowerCase();
+        const binaire = ['docx', 'xlsx', 'pptx', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'zip'].includes(ext);
+        if (binaire) {
+          // livrable Office/PDF : lien de téléchargement direct (pas de lecteur texte)
+          html += `<a href="/api/projets/${idProjet}/fichier?path=${encodeURIComponent(f.chemin)}" target="_blank" rel="noopener" style="display:block;padding:6px 8px;border-radius:7px;text-decoration:none;color:var(--ink2);font-size:12.5px">${ech(f.chemin)}<small style="display:block;color:var(--muted);font-size:11px">${f.taille} o — télécharger (.${ext})</small></a>`;
+        } else {
+          html += `<a href="#" data-path="${ech(f.chemin)}" style="display:block;padding:6px 8px;border-radius:7px;text-decoration:none;color:var(--ink2);font-size:12.5px">${ech(f.chemin)}<small style="display:block;color:var(--muted);font-size:11px">${f.taille} o</small></a>`;
+        }
       }
     }
     liste.innerHTML = html || '<p class="empty">Aucun document.</p>';

@@ -1,10 +1,33 @@
+
+# Secrets
+.env
 vibe_home/.env
+
+# Python
+*.pyc
+.pytest_cache/
+__pycache__/
+
+# Données d'exécution
+sauvegardes/
+**/_runs/
+tests/
+/bin/
+audit_latence/
+demo/
+
+# Vibe 
+vibe_home/vibehistory
+vibe_home/skills-registry-cache/
+vibe_home/*.lock
+vibe_home/.*.lock
 vibe_home/logs/
 vibe_home/cache*
 vibe_home/locks
 vibe_home/*.json
 vibe_home/trusted_folders.toml
 projets/
-**/_runs/
-__pycache__/
-tests/
+
+# Fichiers temporaires Office
+~$*
+

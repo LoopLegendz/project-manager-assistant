@@ -19,15 +19,21 @@ window.API = {
     const r = await fetch('/api/projets/' + idProjet + '/chat');
     return r.json();
   },
-  async chatPost(message, signal) {
+  // payload = { message, thinking?, nouvelle_session?, compacter? } — répond 202 {en_cours, profil, timeout_s, ...}
+  async chatPost(payload) {
     const r = await fetch('/api/projets/' + idProjet + '/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message }), signal,
+      body: JSON.stringify(payload),
     });
-    const data = await r.json();
-    if (r.status === 409) throw new Error(data.detail || 'Un run est déjà en cours.');
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 409) { const e = new Error(data.detail || 'Un run est déjà en cours.'); e.status = 409; throw e; }
     if (!r.ok) throw new Error(data.detail || r.statusText);
     return data;
+  },
+  async runs() {
+    const r = await fetch('/api/projets/' + idProjet + '/runs');
+    if (!r.ok) throw new Error('runs: ' + r.statusText);
+    return r.json();
   },
   async reponsesPost(reponses, signal) {
     const r = await fetch('/api/projets/' + idProjet + '/reponses', {
