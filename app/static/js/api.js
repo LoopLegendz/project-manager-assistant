@@ -49,4 +49,13 @@ window.API = {
     if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
     return r.json();
   },
+  // mode=html -> le HTML est servi directement par la route (CSP côté serveur) ;
+  // mode=images -> renvoie {pages, images: [url...]}
+  async apercu(path, mode) {
+    const r = await fetch('/api/projets/' + idProjet + '/apercu?path=' + encodeURIComponent(path)
+      + '&mode=' + encodeURIComponent(mode));
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { const e = new Error(data.detail || r.statusText); e.status = r.status; throw e; }
+    return data;
+  },
 };

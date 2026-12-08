@@ -9,7 +9,8 @@ Avec --template, le modèle (déposé dans `modeles/`) est copié comme base au 
 vierge : le contenu ajouté hérite de ses styles (espacements, polices, marges, slide de garde...).
 
 Conversion :
-  - source .md  + .docx -> add --type markdown --prop src=<md> (hérite des styles du template)
+  - source .md  + .docx -> add --type markdown --prop src=<md> (hérite des styles du template ;
+    template par défaut = modeles/template_word.docx s'il existe, charte Groupe)
   - source .csv + .xlsx -> import /Sheet1 <csv> (ou /Suivi si le template a cette feuille)
   - source .md  + .xlsx -> 1re table GFM du md extraite en CSV temporaire, puis import
   - source .md  + .pptx -> découpe sur les lignes '---' (1 slide par section ; avec un template,
@@ -127,6 +128,12 @@ def produire(source: Path, sortie: Path, audience: str | None, racine: Path, tem
         raise FileNotFoundError(str(source))
     if template is not None and not template.exists():
         raise FileNotFoundError(f"template introuvable : {template}")
+    # .docx : template de la charte par défaut (modeles/template_word.docx, produit par
+    # preparer_template_word.py depuis le .docx corporate) si aucun --template n'est passé
+    if template is None and ext == ".docx":
+        auto = racine / "modeles" / "template_word.docx"
+        if auto.exists():
+            template = auto
 
     sortie.parent.mkdir(parents=True, exist_ok=True)
     # sauvegarde de l'éventuel livrable existant (close -> rm -> create : évite les verrous résident)

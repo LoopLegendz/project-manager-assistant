@@ -60,10 +60,10 @@ def _jjmm(date_iso: str | None) -> str:
     return f"{date_iso[8:10]}/{date_iso[5:7]}/{date_iso[0:4]}"
 
 
-def _ligne_table(row: list, max_chars_row: int = 150) -> list[str]:
-    """Tronque chaque cellule à max_chars_row // nb_colonnes (règle du contrat generer_deck)."""
-    ncol = max(len(row), 1)
-    lim = max_chars_row // ncol - 1
+def _ligne_table(row: list, max_chars_cell: int = 200) -> list[str]:
+    """Tronque chaque cellule à max_chars_cell - 1 (limite PAR CELLULE du contrat generer_deck :
+    les colonnes étant au prorata du contenu, une longue cellule a la place de s'afficher)."""
+    lim = max_chars_cell - 1
     out = []
     for c in row:
         s = str(c or "")

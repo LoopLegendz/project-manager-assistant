@@ -33,7 +33,7 @@ from pptx.enum.dml import MSO_THEME_COLOR
 from pptx.enum.lang import MSO_LANGUAGE_ID
 from pptx.enum.shapes import PP_PLACEHOLDER as PP
 from pptx.oxml.ns import qn
-from pptx.util import Pt
+from pptx.util import Inches, Pt
 
 CHARTS = {"bar": XL_CHART_TYPE.BAR_CLUSTERED, "column": XL_CHART_TYPE.COLUMN_CLUSTERED,
           "line": XL_CHART_TYPE.LINE_MARKERS, "pie": XL_CHART_TYPE.PIE}
@@ -118,14 +118,19 @@ def valider(content, contrat, base_dir):
                 ncol = len(v[0])
                 if ncol > f["max_cols"]:
                     err.append(f"{p} : {ncol} colonnes > {f['max_cols']}")
-                lim = f["max_chars_row"] // max(ncol, 1)  # 2 lignes max par cellule, selon la largeur
+                # limite PAR CELLULE (les colonnes sont au prorata du contenu : une longue cellule
+                # tombe dans une colonne large) + total par ligne pour borner la hauteur de la slide
+                lim_cell = f["max_chars_cell"]
+                lim_row = f["max_chars_row"]
                 for j, r in enumerate(v):
                     if len(r) != ncol:
                         err.append(f"{p}[{j}] : {len(r)} cellules, {ncol} attendues (comme l'en-tete)")
                     for c in r:
-                        if not isinstance(c, (str, int, float)) or len(str(c)) > lim:
-                            err.append(f"{p}[{j}] : cellule invalide ou > {lim} caracteres "
-                                       f"(avec {ncol} colonnes) : {c!r}")
+                        if not isinstance(c, (str, int, float)) or len(str(c)) > lim_cell:
+                            err.append(f"{p}[{j}] : cellule invalide ou > {lim_cell} caracteres : {c!r}")
+                    if sum(len(str(c)) for c in r) > lim_row:
+                        err.append(f"{p}[{j}] : ligne trop longue ({sum(len(str(c)) for c in r)} > "
+                                   f"{lim_row} caracteres au total) : raccourcir")
             elif kind == "chart":
                 err += valider_chart(v, p, f)
             elif kind == "image":
@@ -204,11 +209,36 @@ def appliquer_look(ph, look, avec_rpr):
                 r._r.insert(0, rpr)
 
 
-def remplir_table(ph, rows, f):
+def remplir_table(ph, rows, f, slide_width):
     gf = ph.insert_table(len(rows), len(rows[0]))
     tbl = gf.table
     tbl.first_row, tbl.horz_banding = True, True
     gf._element.graphic.graphicData.tbl.tblPr.find(qn("a:tableStyleId")).text = f["style"]
+    # etirer le tableau vers la droite (marge 0,5 in) : plus de place pour le texte des cellules
+    largeur = max(gf.width, slide_width - gf.left - Inches(0.5))
+    # Largeur des colonnes : les colonnes « courtes » (ID, dates, énumérations <= 12 car) ont la
+    # largeur d'une ligne complète (sinon 1 caractère par ligne, ex. colonne Échéance) ; les
+    # colonnes de texte se partagent le reste au prorata de leur cellule la plus longue.
+    # À chaque affectation de colonne, python-pptx recale ext.cx sur la somme des gridCol.
+    k, m = Inches(0.10), Inches(0.20)  # ~EMU par caractère à 12 pt + marges gauche/droite de cellule
+    plus_longs = [max(len(str(r[j])) for r in rows) for j in range(len(rows[0]))]
+    une_ligne = [min(lg * k + m, largeur * 0.6) for lg in plus_longs]
+    w = [0.0] * len(plus_longs)
+    courtes = [j for j, lg in enumerate(plus_longs) if lg <= 12]
+    for j in courtes:
+        w[j] = une_ligne[j]
+    longues = [j for j in range(len(plus_longs)) if j not in courtes]
+    reste = largeur - sum(w)
+    if longues:
+        s = sum(plus_longs[j] for j in longues) or 1
+        for j in longues:
+            w[j] = max(reste * plus_longs[j] / s, une_ligne[j] * 0.6)
+    for j, wj in enumerate(w):
+        tbl.columns[j].width = int(wj)
+    # ajustement arrondi sur la colonne la plus large (garde les petites colonnes intactes)
+    jmax = max(range(len(w)), key=lambda j: w[j])
+    tbl.columns[jmax].width += largeur - sum(c.width for c in tbl.columns)
+    gf.width = largeur
     h = min(gf.height // len(rows), Pt(30))  # lignes compactes ; PowerPoint agrandit si besoin
     for r in tbl.rows:
         r.height = h
@@ -281,6 +311,42 @@ def remplir_sommaire(slide, s, f, slides, remplis):
             remplis.add(i_pages)
 
 
+def nouvel_id(slide):
+    return max((int(e.get("id")) for e in slide.shapes._spTree.iter(qn("p:cNvPr"))), default=1) + 1
+
+
+def sans_relation(el, quoi):
+    assert not any(k.startswith("{%s" % "http://schemas.openxmlformats.org/officeDocument/2006/relationships")
+                   for e in el.iter() for k in e.attrib), f"{quoi} avec relation"
+
+
+def ajouter_surcouches(slide, layout):
+    """Formes « SURCOUCHE » du layout (decors poses au-dessus de la photo, cf. optimiser_template_ia.py) :
+    un layout est dessine SOUS le contenu de la slide, on les recopie donc juste au-dessus de la photo."""
+    surcouches = [sh._element for sh in layout.shapes if sh.name.startswith("SURCOUCHE")]
+    if not surcouches:
+        return
+    photo = next((sh._element for sh in slide.placeholders if sh.placeholder_format.type == PP.PICTURE), None)
+    if photo is None:
+        return
+    for el in surcouches:
+        el = copy.deepcopy(el)
+        sans_relation(el, "surcouche")
+        next(el.iter(qn("p:cNvPr"))).set("id", str(nouvel_id(slide)))
+        photo.addnext(el)
+        photo = el
+
+
+def nommer_placeholders(slide, layout):
+    """Noms des placeholders = ceux du layout (title, body, chart... si le template est optimise IA) :
+    une IA qui relit ou retouche le deck retrouve chaque champ par son nom."""
+    noms = {ph.placeholder_format.idx: ph.name for ph in layout.placeholders}
+    for ph in slide.placeholders:
+        nom = noms.get(ph.placeholder_format.idx)
+        if nom:
+            next(ph._element.iter(qn("p:cNvPr"))).set("name", nom)
+
+
 def ajouter_pied(slide, layout, footer, page):
     """add_slide ne cree pas pied de page / numero : on recopie ceux du layout (position, style)."""
     ids = [int(e.get("id")) for e in slide.shapes._spTree.iter(qn("p:cNvPr"))]
@@ -342,7 +408,7 @@ def generer(content, contrat, prs, base_dir):
             elif kind == "body":
                 ecrire(ph.text_frame, [item_body(x, contrat["body_styles"]) for x in v])
             elif kind == "table":
-                remplir_table(ph, v, f)
+                remplir_table(ph, v, f, prs.slide_width)
             elif kind == "chart":
                 remplir_chart(ph, v)
             elif kind == "image":
@@ -353,6 +419,8 @@ def generer(content, contrat, prs, base_dir):
         for sh in list(slide.placeholders):
             if sh.placeholder_format.idx not in remplis:
                 sh._element.getparent().remove(sh._element)
+        nommer_placeholders(slide, layout)
+        ajouter_surcouches(slide, layout)
         ajouter_pied(slide, layout, footer, page)
 
 
