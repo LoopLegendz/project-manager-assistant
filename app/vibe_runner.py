@@ -66,13 +66,47 @@ def _lock_path(projet: Path) -> Path:
     return projet / "_runs" / ".lock"
 
 
-def verrou_info(projet: Path) -> dict | None:
-    """État du verrou du projet, sans le modifier : None si libre, sinon {pid, debut, age_s}."""
-    lock = _lock_path(Path(projet))
+def _pid_vivant(pid: str | int | None) -> bool:
+    """True si le processus pid existe encore. Sur Windows via OpenProcess.
+    En cas de doute (pid absent, erreur) -> True (la péremption d'âge s'applique alors)."""
+    if pid is None:
+        return True
+    try:
+        p = int(pid)
+    except (TypeError, ValueError):
+        return True
+    try:
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, p)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if h:
+            ctypes.windll.kernel32.CloseHandle(h)
+            return True
+        return False
+    except Exception:
+        return True
+
+
+def _lock_est_perime(lock: Path, pid: str | None, debut: float | None) -> bool:
+    """Un verrou est périmé si son âge dépasse LOCK_PEREMPTION_S ou si son PID est mort
+    (serveur arrêté en cours de run : le fichier .lock traîne sinon jusqu'à 20 min)."""
+    if debut is None:
+        try:
+            debut = lock.stat().st_mtime
+        except OSError:
+            return True
+    if time.time() - debut > LOCK_PEREMPTION_S:
+        return True
+    if pid and not _pid_vivant(pid):
+        return True
+    return False
+
+
+def _lire_lock(lock: Path) -> tuple[str | None, float | None]:
+    """(pid, debut) lus dans le fichier .lock."""
     try:
         contenu = lock.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return None
+        return None, None
     pid = None
     debut = None
     for token in contenu.split():
@@ -87,7 +121,25 @@ def verrou_info(projet: Path) -> dict | None:
         try:
             debut = lock.stat().st_mtime
         except OSError:
-            return None
+            debut = None
+    return pid, debut
+
+
+def verrou_info(projet: Path) -> dict | None:
+    """État du verrou du projet : None si libre (ou verrou périmé, supprimé au passage),
+    sinon {pid, debut, age_s}."""
+    lock = _lock_path(Path(projet))
+    pid, debut = _lire_lock(lock)
+    if debut is None and not lock.exists():
+        return None
+    if lock.exists() and _lock_est_perime(lock, pid, debut):
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+        return None
+    if debut is None:
+        return None
     return {"pid": pid, "debut": debut, "age_s": round(time.time() - debut, 1)}
 
 
@@ -104,14 +156,14 @@ def _acquerir_lock(projet: Path, timeout_secondes: float = 120.0) -> Path | None
             os.close(fd)
             return lock
         except FileExistsError:
-            # vérifie si le lock est périmé (au-delà de LOCK_PEREMPTION_S = probablement un crash)
-            try:
-                age = time.time() - lock.stat().st_mtime
-                if age > LOCK_PEREMPTION_S:
+            # vérifie si le lock est périmé (âge > LOCK_PEREMPTION_S ou PID mort = crash/arrêt serveur)
+            pid, debut = _lire_lock(lock)
+            if lock.exists() and _lock_est_perime(lock, pid, debut):
+                try:
                     lock.unlink()
                     continue
-            except FileNotFoundError:
-                continue
+                except FileNotFoundError:
+                    continue
             time.sleep(0.5)
     return None
 

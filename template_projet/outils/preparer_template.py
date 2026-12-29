@@ -7,6 +7,11 @@
 - ecrit <sortie>.pptx (0 slide) et <sortie>.contract.json : le contrat lu par generer_deck.py
   et par l'agent (types de slides, champs, limites).
 
+Types "surcouche" : inclus dans le contrat seulement si leur layout porte des formes SURCOUCHE
+(decors a reposer au-dessus de la photo, poses par optimiser_template_ia.py) ; sinon ignores.
+default == DEFAUT_LAYOUT : la valeur par defaut est le texte du placeholder dans le layout
+(ex. URL de la slide de fin, propre a chaque charte).
+
 Si la charte change : adapter UNIQUEMENT la constante TYPES ci-dessous.
 Usage : python outils/preparer_template.py <corporate.pptx> <modeles/template_deck.pptx>
 """
@@ -28,6 +33,8 @@ from pptx.oxml.ns import qn
 # kind : text (chaine) | body (liste d'items a niveaux) | lines (liste de chaines)
 #        | table (liste de lignes) | chart (objet) | image (chemin) | chapters (sommaire)
 # idx : idx du placeholder dans le layout ; max : longueur max (caracteres) ou nb max d'items.
+DEFAUT_LAYOUT = "<texte du layout>"
+PREFIXE_SURCOUCHE = "SURCOUCHE"
 TYPES = {
     "cover": {
         "layouts": ["Couverture"],
@@ -82,7 +89,10 @@ TYPES = {
             "title":    {"kind": "text", "idx": 0, "required": True, "max": 45},
             "subtitle": {"kind": "text", "idx": 1, "max": 75},
             "table":    {"kind": "table", "idx": 14, "required": True, "max": 8, "max_cols": 6,
-                         "max_chars_row": 150, "style": "{793D81CF-94F2-401A-BA57-92F5A7B2D0C5}"},
+                         # tableaux étendus ~11,7 in, colonnes au prorata du contenu (remplir_table) :
+                         # limite par cellule (colonne large = ~2-3 lignes à 12 pt) + total par ligne
+                         "max_chars_cell": 200, "max_chars_row": 600,
+                         "style": "{793D81CF-94F2-401A-BA57-92F5A7B2D0C5}"},
             "caption":  {"kind": "lines", "idx": 15, "max": 3, "max_chars": 200},
         },
     },
@@ -104,11 +114,29 @@ TYPES = {
             "text": {"kind": "text", "idx": 0, "required": True, "max": 110},
         },
     },
+    "highlight_photo": {
+        "layouts": ["Texte en exergue avec photo"],
+        "surcouche": True,
+        "description": "Message cle en grand sur une photo plein cadre (image obligatoire).",
+        "fields": {
+            "text":  {"kind": "text", "idx": 0, "required": True, "max": 50},
+            "image": {"kind": "image", "idx": 15, "required": True},
+        },
+    },
+    "photo_caption": {
+        "layouts": ["Photo avec légende"],
+        "surcouche": True,
+        "description": "Photo plein cadre avec une courte legende en bas a droite (image obligatoire).",
+        "fields": {
+            "image":   {"kind": "image", "idx": 15, "required": True},
+            "caption": {"kind": "text", "idx": 0, "max": 40},
+        },
+    },
     "closing": {
         "layouts": ["Fin"],
         "description": "Slide de fin (logo).",
         "fields": {
-            "title": {"kind": "text", "idx": 0, "max": 60, "default": "icdc.caissedesdepots.fr"},
+            "title": {"kind": "text", "idx": 0, "max": 60, "default": DEFAUT_LAYOUT},
         },
     },
 }
@@ -173,13 +201,25 @@ def main():
     prs = Presentation(str(entree))
     layouts = {l.name: l for m in prs.slide_masters for l in m.slide_layouts}
 
-    erreurs = []
-    for typ, spec in TYPES.items():
+    erreurs, types = [], copy.deepcopy(TYPES)
+    for typ, spec in list(types.items()):
+        if spec.pop("surcouche", False) and not all(
+                any(sh.name.startswith(PREFIXE_SURCOUCHE) for sh in layouts[n].shapes)
+                for n in spec["layouts"] if n in layouts):
+            print(f"type {typ} ignore : layout sans formes {PREFIXE_SURCOUCHE} (passer optimiser_template_ia.py)")
+            del types[typ]
+            continue
         for nom in spec["layouts"]:
             lay = layouts.get(nom)
             if lay is None:
                 erreurs.append(f"{typ} : layout {nom!r} absent (disponibles : {sorted(layouts)})")
                 continue
+            for f in spec["fields"].values():
+                if f.get("default") == DEFAUT_LAYOUT:
+                    ph = next((p for p in lay.placeholders if p.placeholder_format.idx == f["idx"]), None)
+                    f["default"] = ph.text_frame.text.strip() if ph is not None and ph.has_text_frame else ""
+                    if not f["default"]:
+                        erreurs.append(f"{typ} : layout {nom!r} : texte par defaut absent (idx {f['idx']})")
             dispo = {ph.placeholder_format.idx for ph in lay.placeholders}
             manquants = sorted(set(idx_attendus(spec)) - dispo)
             if manquants:
@@ -187,7 +227,7 @@ def main():
     if erreurs:
         raise SystemExit("template incompatible avec le mapping TYPES :\n  " + "\n  ".join(erreurs))
 
-    looks = relever_looks(prs, {n for spec in TYPES.values() for n in spec["layouts"]})
+    looks = relever_looks(prs, {n for spec in types.values() for n in spec["layouts"]})
     for s in list(prs.slides):
         supprimer_slide(prs, s)
     sortie.parent.mkdir(parents=True, exist_ok=True)
@@ -197,12 +237,12 @@ def main():
         "template": sortie.name,
         "source": entree.name,
         "body_styles": BODY_STYLES,
-        "types": TYPES,
+        "types": types,
         "looks": looks,
     }
     cpath = sortie.with_suffix(".contract.json")
     cpath.write_text(json.dumps(contrat, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"OK {sortie} (0 slide, {len(layouts)} layouts) + {cpath.name} ({len(TYPES)} types : {', '.join(TYPES)})")
+    print(f"OK {sortie} (0 slide, {len(layouts)} layouts) + {cpath.name} ({len(types)} types : {', '.join(types)})")
 
 
 if __name__ == "__main__":
