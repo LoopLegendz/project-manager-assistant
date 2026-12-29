@@ -254,3 +254,46 @@ body.dr #shade { display: block; } body.dr #drawer { transform: none; }
 .md table { margin: 12px 0; } .md blockquote { margin: 10px 0; padding: 4px 14px; border-left: 3px solid var(--axis); color: var(--ink2); }
 
 #err { display: none; background: var(--critical); color: #fff; padding: 8px 30px; font-size: 13px; position: fixed; bottom: 0; left: var(--sidew); right: 0; z-index: 60; }
+
+/* ---------- Vue Documents (prompt 19) ---------- */
+.docs { display: grid; grid-template-columns: 320px 1fr; min-height: 70vh; }
+.docs-liste { border-right: 1px solid var(--hair); max-height: 74vh; overflow-y: auto; padding: 10px; }
+.tech-toggle { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); padding: 2px 8px 10px; cursor: pointer; }
+.doc-sec { margin-top: 12px; }
+.doc-sec-h { all: unset; display: flex; width: 100%; cursor: pointer; position: sticky; top: 0; z-index: 2;
+  background: var(--raised); color: var(--ink); font-weight: 650; font-size: 13px;
+  padding: 8px 10px; border-radius: 8px 8px 0 0; border-bottom: 1px solid var(--axis); }
+.doc-sec-h .chev { margin-left: auto; color: var(--muted); }
+.doc-sec.replie .doc-sec-b { display: none; }
+.doc-sec-b { padding: 6px 0 6px 8px; }
+.doc-sub { font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); padding: 8px 8px 3px; }
+.doc { all: unset; display: block; width: 100%; cursor: pointer; padding: 6px 8px; border-radius: 7px; color: var(--ink2); font-size: 12.5px; }
+.doc:hover { background: var(--wash); color: var(--ink); }
+.doc.actif { background: var(--raised2); color: var(--ink); box-shadow: inset 2px 0 0 var(--info); }
+.doc-l1 { display: flex; align-items: center; gap: 8px; }
+.doc-nom { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-meta { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+.badge { font-size: 9.5px; font-weight: 700; letter-spacing: .06em; border-radius: 5px; padding: 1px 6px; border: 1px solid; margin-left: auto; flex: none; }
+.b-pptx { color: #f2a65a; border-color: color-mix(in srgb, #f2a65a 45%, transparent); background: color-mix(in srgb, #f2a65a 12%, transparent); }
+.b-docx { color: #6ea8e8; border-color: color-mix(in srgb, #6ea8e8 45%, transparent); background: color-mix(in srgb, #6ea8e8 12%, transparent); }
+.b-xlsx { color: #5fbf7a; border-color: color-mix(in srgb, #5fbf7a 45%, transparent); background: color-mix(in srgb, #5fbf7a 12%, transparent); }
+.b-md, .b-txt { color: var(--ink2); border-color: var(--axis); background: var(--raised); }
+.b-csv, .b-json { color: #c9a2e8; border-color: color-mix(in srgb, #c9a2e8 45%, transparent); background: color-mix(in srgb, #c9a2e8 12%, transparent); }
+.b-pdf { color: var(--serious); border-color: color-mix(in srgb, var(--serious) 45%, transparent); background: color-mix(in srgb, var(--serious) 12%, transparent); }
+.b-png, .b-jpg, .b-jpeg, .b-gif, .b-webp, .b-svg, .b-bmp { color: var(--info); border-color: color-mix(in srgb, var(--info) 45%, transparent); background: color-mix(in srgb, var(--info) 12%, transparent); }
+.docs-lecteur { display: flex; flex-direction: column; max-height: 74vh; }
+.doc-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 16px; border-bottom: 1px solid var(--hair); }
+.doc-titre { font-weight: 650; font-size: 14px; }
+.doc-head .doc-meta { margin-top: 0; }
+.doc-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.doc-body { flex: 1; overflow: auto; }
+.doc-body iframe.apercu { width: 100%; height: 100%; min-height: 60vh; border: 0; display: block; }
+.doc-body img.diapo { display: block; margin: 14px auto; max-width: 92%; border: 1px solid var(--axis); border-radius: 8px; }
+.doc-cap { text-align: center; color: var(--muted); font-size: 12px; margin: 0 0 14px; }
+table.csv { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.csv th { text-align: left; color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em; padding: 8px 10px; border-bottom: 1px solid var(--axis); }
+table.csv td { padding: 9px 10px; border-bottom: 1px solid var(--hair); }
+pre.json { margin: 0; padding: 16px 20px; font: 12.5px Consolas, monospace; overflow: auto; }
+body.docfs .docs { position: fixed; inset: 0; z-index: 80; background: var(--page); min-height: 100vh; }
+body.docfs main { padding: 0; max-width: none; }
+body.docfs .top, body.docfs aside, body.docfs .hd { display: none; }
