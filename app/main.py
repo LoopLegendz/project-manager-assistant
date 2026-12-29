@@ -35,6 +35,8 @@ from vibe_runner import (  # noqa: E402
     verrou_projet,
     RunOccupeError,
 )
+from routines.routeur_intentions import decider as decider_routage  # noqa: E402
+from routines.routeur_intentions import detecter_routine  # noqa: E402  (ré-exporté pour les tests)
 
 APP = Path(__file__).resolve().parents[1]
 TEMPLATE = APP / "template_projet"
@@ -61,80 +63,6 @@ ROUTINE_LONGUE_RE = re.compile(
 # tout repasser par Vibe.
 MOTEUR = os.environ.get("CDP_MOTEUR", "direct")
 
-
-def _normalise(s: str) -> str:
-    """minuscules, sans accents, ponctuation -> espaces (pour la détection d'intention)."""
-    import unicodedata
-    s = unicodedata.normalize("NFD", s)
-    s = "".join(c for c in s if not unicodedata.combining(c))
-    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
-
-
-def _levenshtein(a: str, b: str, plafond: int = 3) -> int:
-    """Distance d'édition, avec arrêt anticipé si > plafond."""
-    if abs(len(a) - len(b)) > plafond:
-        return plafond + 1
-    prec = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        mini = i
-        for j, cb in enumerate(b, 1):
-            v = min(prec[j] + 1, cur[j - 1] + 1, prec[j - 1] + (ca != cb))
-            cur.append(v)
-            mini = min(mini, v)
-        if mini > plafond:
-            return plafond + 1
-        prec = cur
-    return prec[-1]
-
-
-def _contient_flou(texte_norm: str, cibles: list[str], tol: int = 2) -> bool:
-    """True si un mot du texte est à distance de Levenshtein <= tol d'une cible
-    (mots de 4+ caractères) — tolère fautes de frappe et transpositions (« trzite », « ehtrants »)."""
-    for m in texte_norm.split():
-        if len(m) < 4:
-            continue
-        for t in cibles:
-            if abs(len(m) - len(t)) <= tol and _levenshtein(m, t, tol) <= tol:
-                return True
-    return False
-
-
-VERBES_TRAITEMENT = ["traite", "traiter", "traites", "traitement", "traitex"]
-CIBLES_ENTRANTS = ["entrant", "entrants", "enbrant", "enbrants"]
-CIBLES_DEPOSE = ["depose", "deposes", "deposer", "deposez", "depot", "deposerai"]
-CIBLES_COPIL = ["copil", "copils", "pilotage", "comite", "comiter"]
-CIBLES_LIVRABLE = ["support", "pptx", "powerpoint", "deck", "diapo", "diaporama", "presentation",
-                   "slides"]
-VERBES_PRODUCTION = ["prepare", "preparer", "genere", "generer", "produis", "produire",
-                     "redige", "rediger", "fait", "faire", "cree", "creer", "elabore", "elaborer"]
-
-
-def detecter_routine(message: str) -> str | None:
-    """Détecte la routine standard demandée, tolérante aux fautes de frappe (Levenshtein <= 2
-    sur chaque mot-clé) et aux formulations :
-    « trzite les ehtrants », « Traite les enbrants », « je voudrais que tu traites les entrants »,
-    « traite les entrants stp », « j'ai déposé un fichier » -> traite_entrants ;
-    « preapre le suport de copli », « génère un pptx pour le copil », « fait le deck du comité
-    de pilotage » -> support_copil. None sinon (chat libre -> Vibe)."""
-    n = _normalise(message)
-    if not n:
-        return None
-    # --- traite les entrants : verbe de traitement + mot « entrant », ou « j'ai déposé » ---
-    if (_contient_flou(n, CIBLES_DEPOSE)
-            or (_contient_flou(n, CIBLES_ENTRANTS) and _contient_flou(n, VERBES_TRAITEMENT))):
-        return "traite_entrants"
-    # --- support de COPIL : mot « copil/pilotage/comité » + livrable ou verbe de production ---
-    cible_copil = _contient_flou(n, CIBLES_COPIL) or "comite de pilotage" in n
-    cible_livrable = (_contient_flou(n, CIBLES_LIVRABLE)
-                      or _contient_flou(n, VERBES_PRODUCTION))
-    if cible_copil and cible_livrable:
-        return "support_copil"
-    # --- note / document Word (.docx) : « docx » ou mot « word », hors COPIL et hors entrants ---
-    cible_docx = _contient_flou(n, ["docx", "docxx"]) or f" {n} ".find(" word ") >= 0
-    if cible_docx and not cible_copil and not _contient_flou(n, CIBLES_ENTRANTS):
-        return "note_docx"
-    return None
 
 app = FastAPI(title="Assistant chef de projet")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -466,21 +394,36 @@ def envoyer_reponses(id_projet: str, body: ReponsesIn):
                     "cost_usd": run["export"].get("cost_usd")}}
 
 
-def _routine_direct(projet: Path, body: ChatIn, quelle: str) -> None:
+def message_avec_plan(message: str, plan: dict | None) -> str:
+    """Enrichit le message transmis à la routine avec le plan extrait par le routeur LLM."""
+    if not plan:
+        return message
+    resume = str(plan.get("resume") or "").strip()
+    params = plan.get("parametres") or {}
+    if not resume and not params:
+        return message
+    extra = f"\n\n[Routeur — plan détecté : {resume or 'routine'}"
+    if params:
+        extra += f" ; paramètres : {json.dumps(params, ensure_ascii=False)}"
+    return message + extra + "]"
+
+
+def _routine_direct(projet: Path, body: ChatIn, quelle: str, plan: dict | None = None) -> None:
     """Exécute une routine standard en appel direct à l'API Mistral (plan 18, étape 2).
 
     Progression et résultat écrits dans chat.jsonl (le front les affiche via son poll 3 s).
     """
     from routines import note_docx, support_copil, traite_entrants
     log = lambda t: append_chat(projet, {"role": "system", "texte": t})
+    message = message_avec_plan(body.message, plan)
     try:
         with verrou_projet(projet, 10.0):
             if quelle == "traite_entrants":
-                res = traite_entrants.traiter(projet, body.message, log=log)
+                res = traite_entrants.traiter(projet, message, log=log)
             elif quelle == "support_copil":
-                res = support_copil.support(projet, body.message, log=log)
+                res = support_copil.support(projet, message, log=log)
             else:
-                res = note_docx.produire_note(projet, body.message, log=log)
+                res = note_docx.produire_note(projet, message, log=log)
     except RunOccupeError as e:
         append_chat(projet, {"role": "assistant", "texte": f"[Run non lancé : {e}]", "code": 409})
         return
@@ -520,12 +463,19 @@ def _traiter_chat(projet: Path, body: ChatIn, profil: str, t_reception: float | 
         except Exception as e:  # la compaction ne doit jamais bloquer le chat
             append_chat(projet, {"role": "system",
                                 "texte": f"Compaction du contexte échouée ({e}) — la session courante est conservée."})
-    # Routeur d'intention : routines standard en direct (plan 18) si CDP_MOTEUR=direct
+    # Routeur d'intention hybride (niveau 1 mots-clés, niveau 2 LLM si besoin) : routines
+    # standard en direct (plan 18) si CDP_MOTEUR=direct
     if MOTEUR == "direct":
-        routine = detecter_routine(body.message)
-        if routine:
-            _routine_direct(projet, body, routine)
+        decision = decider_routage(projet, body.message, lire_chat(projet)[:-1])
+        if decision["action"] == "routine":
+            _routine_direct(projet, body, decision["routine"], plan=decision.get("plan"))
             return
+        if decision["action"] == "clarifier":
+            append_chat(projet, {"role": "assistant", "texte": decision["question"], "code": 0,
+                                 "profil": "routine-direct", "moteur": "clarification",
+                                 "intent_propose": decision.get("intent")})
+            return
+        # chat_libre -> run Vibe ci-dessous
     try:
         run = run_vibe(projet, body.message, session_id=sid, max_turns=p["max_turns"],
                        max_price=p["max_price"], thinking=body.thinking or p.get("thinking"),
