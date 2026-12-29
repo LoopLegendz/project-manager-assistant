@@ -20,7 +20,7 @@ Pour chaque fichier présent dans `0_Entrants/`, dans l'ordre alphabétique :
    - Engagements d'un fournisseur, cités mot pour mot entre guillemets.
 
    Si la réunion existe dans `etat/reunions.json`, passe-la à `tenue` et relie le compte rendu.
-4. **Mettre à jour l'état.** Dans `etat/registre.json` et `etat/faits.json`, chaque élément créé ou modifié porte l'origine « <nom du fichier>, <date>, p. <n> si connue » :
+4. **Mettre à jour l'état.** Jamais de `write_file`/`edit` sur `etat/*.json` : écris les opérations dans `ops.json` (creer/modifier/clore) puis `./py.bat outils/appliquer_ops.py ops.json`. Chaque élément créé ou modifié porte l'origine « <nom du fichier>, <date>, p. <n> si connue » :
    - réponse à une question : statut `repondue`, réponse, date ;
    - nouvelle décision, action, risque ou question ;
    - nouveau fait, ou fait remplacé.

@@ -30,6 +30,7 @@ from vibe_runner import (  # noqa: E402
     lire_runs,
     run_vibe,
     verrou_info,
+    verrou_projet,
     RunOccupeError,
 )
 
@@ -44,13 +45,21 @@ CONTEXTE_MAX_TOKENS = int(os.environ.get("CDP_CONTEXTE_MAX_TOKENS", "1000000")) 
 SEUIL_ALERTE_CONTEXTE = 0.70
 SEUIL_COMPACTION_CONTEXTE = 0.90
 PROFILS_CHAT = {
-    "simple": {"max_turns": 10, "max_price": 0.5, "timeout_s": 300},
-    "long": {"max_turns": 40, "max_price": 2.0, "timeout_s": 900},
+    "simple": {"max_turns": 10, "max_price": 0.5, "timeout_s": 300, "thinking": "medium"},
+    # audit latence 18 : raisonnement "low" pour les routines longues (51 % des tokens générés
+    # sont du raisonnement ; "low" suffit pour une procédure connue)
+    "long": {"max_turns": 40, "max_price": 2.0, "timeout_s": 900, "thinking": "low"},
 }
 ROUTINE_LONGUE_RE = re.compile(
     r"traite les entrants|powerpoint|pptx|livrable|note de décision|rédige|prépare|support|docx|xlsx|scénario|complet",
     re.IGNORECASE,
 )
+# Routeur d'intention (plan 18, étape 2) : routines standard exécutées en appel direct à l'API
+# Mistral (pipeline Python + 1-2 appels) quand CDP_MOTEUR=direct (défaut) ; CDP_MOTEUR=vibe pour
+# tout repasser par Vibe.
+MOTEUR = os.environ.get("CDP_MOTEUR", "direct")
+ROUTINE_TRAITE_RE = re.compile(r"traite?r? les entrants|j'ai déposé", re.IGNORECASE)
+ROUTINE_COPIL_RE = re.compile(r"support.*(copil|pptx|powerpoint)|(copil|pptx|powerpoint).*support|prépare.*copil|(pptx|powerpoint|deck).*(copil|comité de pilotage)|(copil|comité de pilotage).*(pptx|powerpoint|deck)", re.IGNORECASE)
 
 app = FastAPI(title="Assistant chef de projet")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -369,6 +378,39 @@ def envoyer_reponses(id_projet: str, body: ReponsesIn):
                     "cost_usd": run["export"].get("cost_usd")}}
 
 
+def _routine_direct(projet: Path, body: ChatIn, quelle: str) -> None:
+    """Exécute une routine standard en appel direct à l'API Mistral (plan 18, étape 2).
+
+    Progression et résultat écrits dans chat.jsonl (le front les affiche via son poll 3 s).
+    """
+    from routines import support_copil, traite_entrants
+    log = lambda t: append_chat(projet, {"role": "system", "texte": t})
+    try:
+        with verrou_projet(projet, 10.0):
+            if quelle == "traite_entrants":
+                res = traite_entrants.traiter(projet, body.message, log=log)
+            else:
+                res = support_copil.support(projet, body.message, log=log)
+    except RunOccupeError as e:
+        append_chat(projet, {"role": "assistant", "texte": f"[Run non lancé : {e}]", "code": 409})
+        return
+    except Exception as e:
+        append_chat(projet, {"role": "assistant", "texte": f"[Routine {quelle} en erreur : {e}]", "code": -1})
+        return
+    # journal mémoire : le prochain run Vibe en tient compte (continuité avec le chat)
+    try:
+        j = projet / "memoire" / "journal_actions.md"
+        j.parent.mkdir(parents=True, exist_ok=True)
+        with open(j, "a", encoding="utf-8") as fh:
+            fh.write(f"\n- {date.today().isoformat()} — routine {quelle} ({res.get('duree_s')}s) : "
+                     f"{str(res.get('reponse', ''))[:300]}\n")
+    except OSError:
+        pass
+    append_chat(projet, {"role": "assistant", "texte": res.get("reponse", ""),
+                         "duree_s": res.get("duree_s"), "code": 0 if res.get("ok") else 2,
+                         "profil": "routine-direct", "moteur": "direct"})
+
+
 def _traiter_chat(projet: Path, body: ChatIn, profil: str, t_reception: float | None = None) -> None:
     """Thread de fond : compaction éventuelle du contexte, run Vibe, puis append_chat + save_session_id."""
     p = PROFILS_CHAT[profil]
@@ -388,9 +430,18 @@ def _traiter_chat(projet: Path, body: ChatIn, profil: str, t_reception: float | 
         except Exception as e:  # la compaction ne doit jamais bloquer le chat
             append_chat(projet, {"role": "system",
                                 "texte": f"Compaction du contexte échouée ({e}) — la session courante est conservée."})
+    # Routeur d'intention : routines standard en direct (plan 18) si CDP_MOTEUR=direct
+    if MOTEUR == "direct":
+        if ROUTINE_TRAITE_RE.search(body.message):
+            _routine_direct(projet, body, "traite_entrants")
+            return
+        if ROUTINE_COPIL_RE.search(body.message):
+            _routine_direct(projet, body, "support_copil")
+            return
     try:
         run = run_vibe(projet, body.message, session_id=sid, max_turns=p["max_turns"],
-                       max_price=p["max_price"], thinking=body.thinking, timeout_verrou=10.0,
+                       max_price=p["max_price"], thinking=body.thinking or p.get("thinking"),
+                       timeout_verrou=10.0,
                        timeout_process=p["timeout_s"], profil=profil,
                        forcer_nouvelle_session=forcer_nouvelle, contexte_repris=contexte_repris,
                        t_reception=t_reception)

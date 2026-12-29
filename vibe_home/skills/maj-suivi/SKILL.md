@@ -9,7 +9,7 @@ user-invocable: true
 **Performance** : cette opération doit rester courte (viser 5 étapes au plus). Lis d'abord les `etat/*.json` concernés — ne relis pas les documents sources. Exécute `./py.bat outils/valider_etat.py` une seule fois, à la fin.
 
 1. **Interpréter.** Identifie la ou les opérations demandées et les identifiants visés. Si un identifiant cité n'existe pas, ou si l'instruction admet deux lectures, ne modifie rien : pose une seule question de clarification et arrête-toi.
-2. **Appliquer**, avec l'origine « Chef de projet, conversation du <date du jour> » :
+2. **Appliquer**, avec l'origine « Chef de projet, conversation du <date du jour> ». Jamais de `write_file`/`edit` sur `etat/*.json` : écris les opérations dans `ops.json` (creer/modifier/clore) puis `./py.bat outils/appliquer_ops.py ops.json` :
    - « clos A-xxx » : statut `faite`, date de clôture ;
    - « réponse à Q-xxx : … » : statut `repondue`, réponse, date. Si la réponse établit un fait, crée aussi un fait `F-xxx` lié à la question ;
    - « nouveau risque / action / question / décision » : nouvel élément, audience selon la règle d'attribution (voir P3) : `direction` si l'élément relève d'un arbitrage Direction/COPIL (budget, échéance, choix stratégique du fournisseur), `perso` si issu de notes personnelles, `public` si destiné à être communiqué à tous, `projet` sinon — sauf indication contraire du chef de projet ;
