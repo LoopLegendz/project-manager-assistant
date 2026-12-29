@@ -10,6 +10,7 @@ Journalisation (audit perf, plan 15_Plan_perf_chat.md) : chaque run écrit
 (tokens, coût, steps, thinking demandé/appliqué, profil, timeout).
 """
 
+import contextlib
 import datetime
 import json
 import os
@@ -35,8 +36,10 @@ PROFILS = {
 
 LOCK_PEREMPTION_S = 1200.0      # péremption du verrou (> timeout long de 900 s)
 CODE_RETRY = 2                  # code retour Vibe = erreur d'infrastructure (ex. proxy coupé)
-TENTATIVES_MAX = 3              # 1 tentative + 2 retries sur code 2
+TENTATIVES_MAX = 2              # 1 tentative + 1 retry sur code 2 (audit 18 : un échec déterministe
+                                #   type "stopped producing output" ne vaut pas la peine d'être rejoué)
 BACKOFF_RETRY_S = (5.0, 15.0)   # backoff entre les tentatives
+STOP_SANS_RETRY = "stopped producing output"  # stderr Vibe : échec déterministe, ne pas relancer
 
 PROMPT_COMPACTION = """Tu es l'assistant chef de projet. Résume cette session de travail en un texte
 compact de MAXIMUM 200 lignes, en français, destiné à amorcer une nouvelle session.
@@ -119,6 +122,18 @@ def _liberer_lock(lock: Path | None) -> None:
             lock.unlink()
         except OSError:
             pass
+
+
+@contextlib.contextmanager
+def verrou_projet(projet: Path, timeout_secondes: float = 10.0):
+    """Contexte : acquiert le verrou du projet (pour les routines directes, hors run_vibe)."""
+    lock = _acquerir_lock(Path(projet), timeout_secondes)
+    if lock is None:
+        raise RunOccupeError(f"Un autre run est déjà en cours sur {Path(projet).name} (verrou présent depuis plus de {timeout_secondes}s)")
+    try:
+        yield
+    finally:
+        _liberer_lock(lock)
 
 
 def _log_run(run_dir: Path, entree: dict) -> None:
@@ -330,7 +345,8 @@ def run_vibe(
                 "code": code,
                 "stderr": stderr.strip()[:300],
             })
-            if code == CODE_RETRY and tentative < TENTATIVES_MAX:
+            if (code == CODE_RETRY and tentative < TENTATIVES_MAX
+                    and STOP_SANS_RETRY not in stderr):
                 time.sleep(BACKOFF_RETRY_S[min(tentative - 1, len(BACKOFF_RETRY_S) - 1)])
                 continue
             break
