@@ -10,5 +10,5 @@ include_commit_signature = false
 models = [
     { thinking = "medium", alias = "mistral-large-4-0" },
 ]
-api_stream_idle_timeout = 45
+api_stream_idle_timeout = 300
 api_timeout = 120

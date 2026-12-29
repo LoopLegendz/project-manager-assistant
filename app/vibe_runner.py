@@ -10,6 +10,7 @@ Journalisation (audit perf, plan 15_Plan_perf_chat.md) : chaque run écrit
 (tokens, coût, steps, thinking demandé/appliqué, profil, timeout).
 """
 
+import contextlib
 import datetime
 import json
 import os
@@ -35,8 +36,10 @@ PROFILS = {
 
 LOCK_PEREMPTION_S = 1200.0      # péremption du verrou (> timeout long de 900 s)
 CODE_RETRY = 2                  # code retour Vibe = erreur d'infrastructure (ex. proxy coupé)
-TENTATIVES_MAX = 3              # 1 tentative + 2 retries sur code 2
+TENTATIVES_MAX = 2              # 1 tentative + 1 retry sur code 2 (audit 18 : un échec déterministe
+                                #   type "stopped producing output" ne vaut pas la peine d'être rejoué)
 BACKOFF_RETRY_S = (5.0, 15.0)   # backoff entre les tentatives
+STOP_SANS_RETRY = "stopped producing output"  # stderr Vibe : échec déterministe, ne pas relancer
 
 PROMPT_COMPACTION = """Tu es l'assistant chef de projet. Résume cette session de travail en un texte
 compact de MAXIMUM 200 lignes, en français, destiné à amorcer une nouvelle session.
@@ -63,13 +66,47 @@ def _lock_path(projet: Path) -> Path:
     return projet / "_runs" / ".lock"
 
 
-def verrou_info(projet: Path) -> dict | None:
-    """État du verrou du projet, sans le modifier : None si libre, sinon {pid, debut, age_s}."""
-    lock = _lock_path(Path(projet))
+def _pid_vivant(pid: str | int | None) -> bool:
+    """True si le processus pid existe encore. Sur Windows via OpenProcess.
+    En cas de doute (pid absent, erreur) -> True (la péremption d'âge s'applique alors)."""
+    if pid is None:
+        return True
+    try:
+        p = int(pid)
+    except (TypeError, ValueError):
+        return True
+    try:
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, p)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if h:
+            ctypes.windll.kernel32.CloseHandle(h)
+            return True
+        return False
+    except Exception:
+        return True
+
+
+def _lock_est_perime(lock: Path, pid: str | None, debut: float | None) -> bool:
+    """Un verrou est périmé si son âge dépasse LOCK_PEREMPTION_S ou si son PID est mort
+    (serveur arrêté en cours de run : le fichier .lock traîne sinon jusqu'à 20 min)."""
+    if debut is None:
+        try:
+            debut = lock.stat().st_mtime
+        except OSError:
+            return True
+    if time.time() - debut > LOCK_PEREMPTION_S:
+        return True
+    if pid and not _pid_vivant(pid):
+        return True
+    return False
+
+
+def _lire_lock(lock: Path) -> tuple[str | None, float | None]:
+    """(pid, debut) lus dans le fichier .lock."""
     try:
         contenu = lock.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return None
+        return None, None
     pid = None
     debut = None
     for token in contenu.split():
@@ -84,7 +121,25 @@ def verrou_info(projet: Path) -> dict | None:
         try:
             debut = lock.stat().st_mtime
         except OSError:
-            return None
+            debut = None
+    return pid, debut
+
+
+def verrou_info(projet: Path) -> dict | None:
+    """État du verrou du projet : None si libre (ou verrou périmé, supprimé au passage),
+    sinon {pid, debut, age_s}."""
+    lock = _lock_path(Path(projet))
+    pid, debut = _lire_lock(lock)
+    if debut is None and not lock.exists():
+        return None
+    if lock.exists() and _lock_est_perime(lock, pid, debut):
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+        return None
+    if debut is None:
+        return None
     return {"pid": pid, "debut": debut, "age_s": round(time.time() - debut, 1)}
 
 
@@ -101,14 +156,14 @@ def _acquerir_lock(projet: Path, timeout_secondes: float = 120.0) -> Path | None
             os.close(fd)
             return lock
         except FileExistsError:
-            # vérifie si le lock est périmé (au-delà de LOCK_PEREMPTION_S = probablement un crash)
-            try:
-                age = time.time() - lock.stat().st_mtime
-                if age > LOCK_PEREMPTION_S:
+            # vérifie si le lock est périmé (âge > LOCK_PEREMPTION_S ou PID mort = crash/arrêt serveur)
+            pid, debut = _lire_lock(lock)
+            if lock.exists() and _lock_est_perime(lock, pid, debut):
+                try:
                     lock.unlink()
                     continue
-            except FileNotFoundError:
-                continue
+                except FileNotFoundError:
+                    continue
             time.sleep(0.5)
     return None
 
@@ -119,6 +174,18 @@ def _liberer_lock(lock: Path | None) -> None:
             lock.unlink()
         except OSError:
             pass
+
+
+@contextlib.contextmanager
+def verrou_projet(projet: Path, timeout_secondes: float = 10.0):
+    """Contexte : acquiert le verrou du projet (pour les routines directes, hors run_vibe)."""
+    lock = _acquerir_lock(Path(projet), timeout_secondes)
+    if lock is None:
+        raise RunOccupeError(f"Un autre run est déjà en cours sur {Path(projet).name} (verrou présent depuis plus de {timeout_secondes}s)")
+    try:
+        yield
+    finally:
+        _liberer_lock(lock)
 
 
 def _log_run(run_dir: Path, entree: dict) -> None:
@@ -330,7 +397,8 @@ def run_vibe(
                 "code": code,
                 "stderr": stderr.strip()[:300],
             })
-            if code == CODE_RETRY and tentative < TENTATIVES_MAX:
+            if (code == CODE_RETRY and tentative < TENTATIVES_MAX
+                    and STOP_SANS_RETRY not in stderr):
                 time.sleep(BACKOFF_RETRY_S[min(tentative - 1, len(BACKOFF_RETRY_S) - 1)])
                 continue
             break

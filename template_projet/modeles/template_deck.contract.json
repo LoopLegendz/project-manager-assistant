@@ -185,7 +185,7 @@
      "required": true,
      "max": 8,
      "max_cols": 6,
-     "max_chars_row": 150,
+     "max_chars_cell": 200, "max_chars_row": 600,
      "style": "{793D81CF-94F2-401A-BA57-92F5A7B2D0C5}"
     },
     "caption": {

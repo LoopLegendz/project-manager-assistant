@@ -43,6 +43,7 @@ allowlist = [
   "./py.bat outils/extraire_texte.py",
   "./py.bat outils/ranger_entrant.py",
   "./py.bat outils/produire_livrable.py",
+  "./py.bat outils/appliquer_ops.py",
   "ls", "grep", "rg", "cat", "head", "wc", "pwd", "find",
 ]
 """
